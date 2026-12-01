@@ -42,6 +42,7 @@ export const MarketingDashboard: React.FC = () => {
     progressPercentage: number;
   } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Response Form State
   const [showResponseForm, setShowResponseForm] = useState(false);
@@ -63,43 +64,61 @@ export const MarketingDashboard: React.FC = () => {
   const [callingAgainId, setCallingAgainId] = useState<string | null>(null);
 
   const fetchMarketingData = async (targetLeadId?: string) => {
+    setLoadError(null);
     try {
       // 1. Check if user was previously on a specific lead (stored in localStorage)
       const storedLeadId = targetLeadId || localStorage.getItem('blunet_active_lead_id') || undefined;
 
-      const [leadRes, queueRes, completedRes, analyticsRes] = await Promise.all([
+      const [leadResult, queueResult, completedResult, analyticsResult] = await Promise.allSettled([
         api.get('/leads/active', { params: storedLeadId ? { leadId: storedLeadId } : {} }),
         api.get('/leads/queue?limit=15'),
         api.get('/leads/completed?limit=10'),
         api.get('/marketing/analytics'),
       ]);
 
-      if (leadRes.data.success) {
-        const leadData = leadRes.data.data.activeLead;
-        setActiveLead(leadData);
-        if (leadData) {
-          localStorage.setItem('blunet_active_lead_id', leadData.id);
-        }
-        setPendingLeads(leadRes.data.data.pendingLeads || []);
-        setCampaignInfo({
-          totalLeads: leadRes.data.data.totalLeads,
-          completedLeads: leadRes.data.data.completedLeads,
-          progressPercentage: leadRes.data.data.progressPercentage || 0,
-        });
+      if (leadResult.status === 'fulfilled') {
+        const leadRes = leadResult.value;
+        if (leadRes.data.success) {
+          const leadData = leadRes.data.data.activeLead;
+          setActiveLead(leadData);
+          if (leadData) {
+            localStorage.setItem('blunet_active_lead_id', leadData.id);
+          } else {
+            localStorage.removeItem('blunet_active_lead_id');
+          }
+          setPendingLeads(leadRes.data.data.pendingLeads || []);
+          setCampaignInfo({
+            totalLeads: leadRes.data.data.totalLeads,
+            completedLeads: leadRes.data.data.completedLeads,
+            progressPercentage: leadRes.data.data.progressPercentage || 0,
+          });
 
-        // If lead status is RESPONSE_PENDING from persistent DB state, display response form automatically!
-        if (leadData && leadData.status === 'RESPONSE_PENDING') {
-          setShowResponseForm(true);
-        } else {
-          setShowResponseForm(false);
+          // If lead status is RESPONSE_PENDING from persistent DB state, display response form automatically!
+          if (leadData && leadData.status === 'RESPONSE_PENDING') {
+            setShowResponseForm(true);
+          } else {
+            setShowResponseForm(false);
+          }
         }
+      } else {
+        const err: any = leadResult.reason;
+        const msg = err?.response?.data?.error?.message || err?.message || 'Failed to load leads.';
+        setLoadError(msg);
+        console.error('Failed to load active lead:', err);
       }
 
-      if (queueRes.data.success) setLockedQueue(queueRes.data.data);
-      if (completedRes.data.success) setCompletedLeads(completedRes.data.data.completedLeads);
-      if (analyticsRes.data.success) setAnalytics(analyticsRes.data.data);
-    } catch (err) {
+      if (queueResult.status === 'fulfilled' && queueResult.value.data.success) {
+        setLockedQueue(queueResult.value.data.data);
+      }
+      if (completedResult.status === 'fulfilled' && completedResult.value.data.success) {
+        setCompletedLeads(completedResult.value.data.data.completedLeads);
+      }
+      if (analyticsResult.status === 'fulfilled' && analyticsResult.value.data.success) {
+        setAnalytics(analyticsResult.value.data.data);
+      }
+    } catch (err: any) {
       console.error('Failed to load marketing dashboard:', err);
+      setLoadError(err?.response?.data?.error?.message || 'Failed to load marketing data.');
     } finally {
       setLoading(false);
     }
@@ -275,6 +294,18 @@ export const MarketingDashboard: React.FC = () => {
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => fetchMarketingData()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* CAMPAIGN PROGRESS & TARGET METRICS BAR */}
       {campaignInfo && (
         <Card className="bg-gradient-to-r from-blue-900 via-slate-900 to-blue-950 text-white border-0 shadow-md">
@@ -379,7 +410,15 @@ export const MarketingDashboard: React.FC = () => {
               )
             }
           >
-            {!activeLead ? (
+            {loading ? (
+              <div className="text-center py-12 text-xs text-slate-500">Loading active lead...</div>
+            ) : loadError ? (
+              <div className="text-center py-12 border border-dashed border-rose-200 rounded-xl bg-rose-50/40">
+                <AlertCircle className="w-12 h-12 text-rose-500 mx-auto mb-3" />
+                <h3 className="text-base font-bold text-slate-800">Unable to Load Leads</h3>
+                <p className="text-xs text-rose-700 mt-1">{loadError}</p>
+              </div>
+            ) : !activeLead ? (
               <div className="text-center py-12 border border-dashed border-slate-200 rounded-xl">
                 <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto mb-3" />
                 <h3 className="text-base font-bold text-slate-800">All Leads Completed!</h3>
